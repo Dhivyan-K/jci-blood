@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   JCI BRAND COLOUR — CONFIGURABLE
+   --------------------------------------------------------------------------
+   These three values are PLACEHOLDERS, not the verified JCI brand colour.
+   Replace them with the exact colour taken from the official JCI logo.
+   Format: space-separated R G B (no commas), so Tailwind opacity utilities work.
+
+     --jci-rgb       main JCI colour   (accents, focus, badges, waves)
+     --jci-deep-rgb  darker shade      (text on light backgrounds)
+     --jci-soft-rgb  very light tint   (soft fills)
+   ========================================================================== */
+:root {
+  --jci-rgb: 0 119 182;
+  --jci-deep-rgb: 0 78 128;
+  --jci-soft-rgb: 223 240 250;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply min-h-screen bg-blush-50 font-sans text-warm-800 antialiased;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    @apply bg-blood-200 text-blood-900;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--jci-rgb));
+    outline-offset: 3px;
+  }
+
+  input:focus-visible {
+    outline: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-shimmer {
+    animation: none;
+  }
+}
