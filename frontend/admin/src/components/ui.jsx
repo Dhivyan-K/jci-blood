@@ -135,7 +135,7 @@ export function SelectBox({ label, value, onChange, options, className = '' }) {
   return <label className={`flex items-center gap-2 ${className}`}>{label && <span className="whitespace-nowrap text-xs font-semibold text-muted">{label}</span>}<select value={value} onChange={(event) => onChange(event.target.value)} className="h-10 min-w-0 rounded-xl border border-stone-200 bg-white px-3 text-sm text-ink outline-none focus:border-wine-300 focus:ring-4 focus:ring-wine-50">{options.map((option) => typeof option === 'string' ? <option key={option} value={option}>{option}</option> : <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>;
 }
 
-export function DataTable({ columns, rows, pageSize = 8, emptyMessage = 'No matching records found.', getRowKey = (row) => row._id ?? row.id }) {
+export function DataTable({ columns, rows, pageSize = 8, emptyMessage = 'No matching records found.', getRowKey = (row) => row._id ?? row.id, onSortChange }) {
   const [sort, setSort] = useState({ key: '', direction: 'asc' });
   const [page, setPage] = useState(1);
   useEffect(() => { setPage(1); }, [rows]);
@@ -157,7 +157,9 @@ export function DataTable({ columns, rows, pageSize = 8, emptyMessage = 'No matc
   const toggleSort = (column) => {
     if (!column.sortKey) return;
     setPage(1);
-    setSort((current) => ({ key: column.sortKey, direction: current.key === column.sortKey && current.direction === 'asc' ? 'desc' : 'asc' }));
+    const next = { key: column.sortKey, direction: sort.key === column.sortKey && sort.direction === 'asc' ? 'desc' : 'asc' };
+    setSort(next);
+    onSortChange?.(next);
   };
 
   return (

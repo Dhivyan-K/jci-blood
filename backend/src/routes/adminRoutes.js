@@ -27,6 +27,32 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+async function buildRequestFilter(query) {
+  const filter = {};
+  if (query.archived === 'archived') filter.isArchived = true;
+  else if (query.archived === 'active') filter.isArchived = { $ne: true };
+
+  for (const [queryKey, field] of [['status', 'status'], ['bloodGroup', 'bloodGroup'], ['urgency', 'urgency'], ['district', 'district']]) {
+    if (typeof query[queryKey] === 'string' && query[queryKey]) filter[field] = query[queryKey];
+  }
+  const search = String(query.search || '').trim().slice(0, 100);
+  if (search) {
+    const regex = new RegExp(escapeRegex(search), 'i');
+    const matchingUsers = await User.find({ fullName: regex }).select('_id').lean();
+    filter.$or = [
+      { requestCode: regex }, { patientName: regex }, { hospitalName: regex },
+      { district: regex }, { cityArea: regex }, { contactPersonName: regex },
+      { requester: { $in: matchingUsers.map((user) => user._id) } },
+    ];
+  }
+  if (query.from || query.to) {
+    filter.createdAt = {};
+    if (query.from && !Number.isNaN(Date.parse(query.from))) filter.createdAt.$gte = new Date(query.from);
+    if (query.to && !Number.isNaN(Date.parse(query.to))) filter.createdAt.$lte = new Date(query.to);
+  }
+  return filter;
+}
+
 async function getUserSafetySummary(userId, donorId = null) {
   const [requestCount, requesterAssignments, confirmedByCount, correctionCount, donorSafety] = await Promise.all([
     BloodRequest.countDocuments({ requester: userId }),
@@ -415,7 +441,7 @@ router.get('/donors', async (req, res, next) => {
         { district: regex }, { cityArea: regex }, { fullAddress: regex },
       ];
     }
-    const donors = await Donor.find(filter).populate('user', 'fullName username accountStatus isDeleted').sort({ createdAt: -1 }).lean();
+    const donors = await Donor.find(filter).populate('user', 'fullName username email mobileNumber address district cityArea accountStatus isDeleted').sort({ createdAt: -1 }).lean();
     const ids = donors.map((donor) => donor._id);
     const [donationGroups, assignmentGroups, history, assignmentHistory] = await Promise.all([
       Donation.aggregate([{ $match: { donor: { $in: ids }, confirmationStatus: 'Confirmed' } }, { $group: { _id: '$donor', count: { $sum: 1 }, lastDonation: { $max: '$actualDonationDate' } } }]),
@@ -473,10 +499,56 @@ router.get('/donors', async (req, res, next) => {
   }
 });
 
+router.get('/donors/ranking', async (req, res, next) => {
+  try {
+    const search = String(req.query.search || '').trim().slice(0, 100);
+    const donorFilter = {};
+    if (search) {
+      const regex = new RegExp(escapeRegex(search), 'i');
+      const matchingUsers = await User.find({ $or: [{ fullName: regex }, { username: regex }] }).select('_id').lean();
+      donorFilter.$or = [
+        { fullName: regex }, { bloodGroup: regex }, { district: regex }, { cityArea: regex },
+        { user: { $in: matchingUsers.map((user) => user._id) } },
+      ];
+    }
+
+    const [donors, donationCounts] = await Promise.all([
+      Donor.find(donorFilter).populate('user', 'username').select('fullName bloodGroup district cityArea user').lean(),
+      Donation.aggregate([
+        { $match: { confirmationStatus: 'Confirmed' } },
+        { $group: { _id: '$donor', count: { $sum: 1 }, mostRecentDonationDate: { $max: '$actualDonationDate' } } },
+      ]),
+    ]);
+    const countsByDonor = new Map(donationCounts.map((item) => [item._id.toString(), item]));
+    let ranking = donors.map((donor) => {
+      const summary = countsByDonor.get(donor._id.toString());
+      return {
+        _id: donor._id,
+        fullName: donor.fullName,
+        username: donor.user?.username || '',
+        bloodGroup: donor.bloodGroup,
+        district: donor.district,
+        confirmedDonationCount: summary?.count || 0,
+        mostRecentDonationDate: summary?.mostRecentDonationDate || null,
+      };
+    });
+    if (req.query.showAll !== 'true') ranking = ranking.filter((donor) => donor.confirmedDonationCount > 0);
+    ranking.sort((left, right) => (
+      right.confirmedDonationCount - left.confirmedDonationCount
+      || (new Date(right.mostRecentDonationDate || 0).getTime() - new Date(left.mostRecentDonationDate || 0).getTime())
+      || left.fullName.localeCompare(right.fullName)
+    ));
+    if (req.query.limit === '10') ranking = ranking.slice(0, 10);
+    return res.json({ data: ranking.map((donor, index) => ({ ...donor, rank: index + 1 })) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get('/donors/:id', async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid donor ID' });
-    const donor = await Donor.findById(req.params.id).populate('user', 'fullName username accountStatus isDeleted').lean();
+    const donor = await Donor.findById(req.params.id).populate('user', 'fullName username email mobileNumber address district cityArea accountStatus isDeleted').lean();
     if (!donor) return res.status(404).json({ message: 'Donor not found' });
     const [donationHistory, assignmentHistory, auditHistory, safety] = await Promise.all([
       Donation.find({ donor: donor._id }).populate('request', 'requestCode patientName hospitalName bloodGroup').sort({ actualDonationDate: -1 }).lean(),
@@ -824,28 +896,7 @@ router.get('/requests', async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
-    const filter = {};
-    if (req.query.archived === 'archived') filter.isArchived = true;
-    else if (req.query.archived === 'active') filter.isArchived = { $ne: true };
-
-    for (const [queryKey, field] of [['status', 'status'], ['bloodGroup', 'bloodGroup'], ['urgency', 'urgency'], ['district', 'district']]) {
-      if (typeof req.query[queryKey] === 'string' && req.query[queryKey]) filter[field] = req.query[queryKey];
-    }
-    const search = String(req.query.search || '').trim().slice(0, 100);
-    if (search) {
-      const regex = new RegExp(escapeRegex(search), 'i');
-      const matchingUsers = await User.find({ fullName: regex }).select('_id').lean();
-      filter.$or = [
-        { requestCode: regex }, { patientName: regex }, { hospitalName: regex },
-        { district: regex }, { cityArea: regex }, { contactPersonName: regex },
-        { requester: { $in: matchingUsers.map((user) => user._id) } },
-      ];
-    }
-    if (req.query.from || req.query.to) {
-      filter.createdAt = {};
-      if (req.query.from && !Number.isNaN(Date.parse(req.query.from))) filter.createdAt.$gte = new Date(req.query.from);
-      if (req.query.to && !Number.isNaN(Date.parse(req.query.to))) filter.createdAt.$lte = new Date(req.query.to);
-    }
+    const filter = await buildRequestFilter(req.query);
     const [requests, total] = await Promise.all([
       BloodRequest.find(filter).populate('requester', 'fullName username').sort({ urgency: -1, createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       BloodRequest.countDocuments(filter),
@@ -878,16 +929,72 @@ router.get('/requests', async (req, res, next) => {
   }
 });
 
+router.get('/requests/export-data', async (req, res, next) => {
+  try {
+    const filter = await buildRequestFilter(req.query);
+    const requests = await BloodRequest.find(filter)
+      .populate('requester', 'fullName username email mobileNumber address district cityArea accountStatus')
+      .populate('fulfillmentConfirmedBy', 'fullName username')
+      .populate('archivedBy', 'fullName username')
+      .sort({ urgency: -1, createdAt: -1 })
+      .lean();
+    const requestIds = requests.map((request) => request._id);
+    const [assignments, donations, timeline, corrections] = requestIds.length ? await Promise.all([
+      Assignment.find({ bloodRequest: { $in: requestIds } })
+        .populate({ path: 'donor', select: 'fullName bloodGroup district cityArea availabilityStatus profileStatus shareConsent mobileNumber', populate: { path: 'user', select: 'accountStatus' } })
+        .sort({ assignmentDate: -1 })
+        .lean(),
+      Donation.find({ request: { $in: requestIds } })
+        .populate('donor', 'fullName bloodGroup')
+        .populate('assignment', 'status')
+        .sort({ actualDonationDate: -1 })
+        .lean(),
+      AuditLog.find({ entityType: 'Request', entityId: { $in: requestIds } })
+        .populate('actor', 'fullName username')
+        .sort({ createdAt: -1 })
+        .lean(),
+      DonationCorrection.find({ request: { $in: requestIds } })
+        .populate('requester', 'fullName username')
+        .populate('reviewedBy', 'fullName username')
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]) : [[], [], [], []];
+    const safeAssignments = assignments.map((assignment) => ({
+      ...assignment,
+      donor: assignment.donor ? {
+        _id: assignment.donor._id,
+        fullName: assignment.donor.fullName,
+        bloodGroup: assignment.donor.bloodGroup,
+        district: assignment.donor.district,
+        cityArea: assignment.donor.cityArea,
+        availabilityStatus: assignment.donor.availabilityStatus,
+        profileStatus: assignment.donor.profileStatus || 'Active',
+        shareConsent: assignment.donor.shareConsent,
+        ...(assignment.donor.shareConsent ? { mobileNumber: assignment.donor.mobileNumber } : {}),
+        accountStatus: assignment.donor.user?.accountStatus,
+      } : null,
+    }));
+    return res.json({ data: { requests, assignments: safeAssignments, donations, timeline, corrections } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get('/requests/:id', async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid request ID' });
-    const request = await BloodRequest.findById(req.params.id).populate('requester', 'fullName username accountStatus').lean();
+    const request = await BloodRequest.findById(req.params.id)
+      .populate('requester', 'fullName username email mobileNumber address district cityArea accountStatus')
+      .populate('fulfillmentConfirmedBy', 'fullName username')
+      .populate('archivedBy', 'fullName username')
+      .lean();
     if (!request) return res.status(404).json({ message: 'Blood request not found' });
-    const [assignments, donations, timeline, safety] = await Promise.all([
+    const [assignments, donations, timeline, safety, corrections] = await Promise.all([
       Assignment.find({ bloodRequest: request._id }).populate({ path: 'donor', populate: { path: 'user', select: 'accountStatus' } }).sort({ assignmentDate: -1 }).lean(),
       Donation.find({ request: request._id }).populate('donor', 'fullName bloodGroup').populate('assignment', 'status').sort({ confirmationDate: -1 }).lean(),
-      AuditLog.find({ entityType: 'Request', entityId: request._id }).sort({ createdAt: -1 }).limit(50).populate('actor', 'fullName username').lean(),
+      AuditLog.find({ entityType: 'Request', entityId: request._id }).sort({ createdAt: -1 }).populate('actor', 'fullName username').lean(),
       getRequestSafetySummary(request),
+      DonationCorrection.find({ request: request._id }).populate('requester', 'fullName username').populate('reviewedBy', 'fullName username').sort({ createdAt: -1 }).lean(),
     ]);
     return res.json({ data: {
       request: { ...request, confirmedDonationCount: safety.confirmedDonationCount },
@@ -905,6 +1012,7 @@ router.get('/requests/:id', async (req, res, next) => {
       } : null })),
       donations,
       timeline,
+      corrections,
       safety,
     } });
   } catch (error) {

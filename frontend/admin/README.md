@@ -36,3 +36,7 @@ donation-date corrections are persisted in MongoDB; these workflows require Mong
 transactions.
 
 The Admin sidebar uses the shared JCI Karur Diamond logo from `../public/brand/jci-logo.jpeg`.
+
+The Donors and Blood Requests sections export the current filtered records to PDF or Excel, with
+individual profile downloads and a confirmed-donation donor ranking. These downloads use the
+protected Admin APIs; the ranking counts confirmed MongoDB donation records, not self-reported dates.

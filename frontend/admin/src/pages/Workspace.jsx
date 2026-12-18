@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowRight, Ban, Bell, Check, CheckCircle2, Clock3, Droplet, Eye,
-  HeartPulse, MapPin, Pencil, Phone, Power, Search, ShieldCheck, Siren, Trash2, UserRound, Users, XCircle,
+  FileSpreadsheet, FileText, HeartPulse, MapPin, Pencil, Phone, Power, Search, ShieldCheck, Siren, Trash2,
+  Trophy, UserRound, Users, XCircle,
 } from 'lucide-react';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart,
@@ -275,6 +276,9 @@ export function DonorsPage() {
   const [availability, setAvailability] = useState('');
   const [eligibility, setEligibility] = useState('');
   const [donors, setDonors] = useState(null);
+  const [tableSort, setTableSort] = useState(null);
+  const [exportBusy, setExportBusy] = useState('');
+  const [rankingOpen, setRankingOpen] = useState(false);
   const [error, setError] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [notice, setNotice] = useState('');
@@ -296,6 +300,22 @@ export function DonorsPage() {
   const handleSaved = async (message) => {
     setNotice(message);
     await load();
+  };
+
+  const downloadDonors = async (format) => {
+    setExportBusy(format);
+    setError('');
+    setNotice('');
+    try {
+      const list = await adminApi.donors({ bloodGroup, district, availability, eligibility, search });
+      const { exportDonors, sortExportRows } = await import('../lib/exports.js');
+      await exportDonors(sortExportRows(list, tableSort), format);
+      setNotice(`Downloaded ${list.length} donor record(s) as ${format.toUpperCase()}.`);
+    } catch (exportError) {
+      setError(`Donor export failed: ${exportError.message}`);
+    } finally {
+      setExportBusy('');
+    }
   };
 
   const updateAvailability = async (donor) => {
@@ -344,7 +364,11 @@ export function DonorsPage() {
 
   const availableDistricts = [...new Set((donors || []).map((donor) => donor.district))].sort();
   return <>
-    <PageHeading eyebrow="Donor profiles" title="Donors" description="Manage donor profiles, availability, donation history, and assignments. Confirmed donation history is always preserved." />
+    <PageHeading eyebrow="Donor profiles" title="Donors" description="Manage donor profiles, availability, donation history, and assignments. Confirmed donation history is always preserved." actions={<>
+      <Button variant="secondary" disabled={Boolean(exportBusy)} onClick={() => setRankingOpen(true)}><Trophy className="h-4 w-4" />Top Donors</Button>
+      <Button variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadDonors('pdf')}><FileText className="h-4 w-4" />{exportBusy === 'pdf' ? 'Preparing PDF…' : 'Download All PDF'}</Button>
+      <Button variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadDonors('excel')}><FileSpreadsheet className="h-4 w-4" />{exportBusy === 'excel' ? 'Preparing Excel…' : 'Download All Excel'}</Button>
+    </>} />
     <PageError error={error} retry={load} />
     {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">{notice}</p>}
     <Panel>
@@ -355,7 +379,7 @@ export function DonorsPage() {
         <SelectBox value={availability} onChange={setAvailability} options={[{ value: '', label: 'All availability' }, { value: 'Available', label: 'Available' }, { value: 'Not Available', label: 'Unavailable' }]} />
         <SelectBox value={eligibility} onChange={setEligibility} options={[{ value: '', label: 'All eligibility states' }, { value: 'declared', label: 'Declared eligible' }, { value: 'undeclared', label: 'Not declared' }, { value: 'inactive', label: 'Inactive profile/account' }]} />
       </div>
-      {!donors && !error ? <LoadingPanel /> : <DataTable pageSize={10} rows={donors || []} columns={[
+      {!donors && !error ? <LoadingPanel /> : <DataTable pageSize={10} rows={donors || []} onSortChange={setTableSort} columns={[
         { key: 'fullName', sortKey: 'fullName', label: 'Donor', render: (donor) => <button type="button" className="flex items-center gap-3 text-left" onClick={() => setViewDonorId(donor._id)}><Avatar name={donor.fullName} size="sm" /><span><strong className="block text-xs hover:text-wine-700">{donor.fullName}</strong><span className="text-[10px] text-muted">{donor.bloodGroup} · {donor.mobileNumber}</span></span></button> },
         { key: 'age', label: 'Age / DOB', render: (donor) => donor.dateOfBirth ? new Date(donor.dateOfBirth).toLocaleDateString() : donor.age ? `${donor.age} yrs` : '—' },
         { key: 'district', sortKey: 'district', label: 'Location', render: (donor) => <span className="text-xs">{donor.district}, {donor.cityArea}</span> },
@@ -398,6 +422,8 @@ export function DonorsPage() {
         } },
       ]} emptyMessage="No donors match these filters." />}
     </Panel>
+
+    <DonorRankingModal open={rankingOpen} onClose={() => setRankingOpen(false)} />
 
     <DonorDetailModal
       donorId={viewDonorId}
@@ -460,6 +486,82 @@ export function DonorsPage() {
   </>;
 }
 
+function DonorRankingModal({ open, onClose }) {
+  const [search, setSearch] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [topOnly, setTopOnly] = useState(true);
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    if (!open) return;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await adminApi.donorRanking({ search, showAll: String(showAll), limit: topOnly ? '10' : 'all' });
+      setRows(result || []);
+    } catch (loadError) {
+      setError(loadError.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [open, search, showAll, topOnly]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const downloadRanking = async (format) => {
+    setBusy(format);
+    setError('');
+    setNotice('');
+    try {
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      const { exportDonorRanking } = await import('../lib/exports.js');
+      await exportDonorRanking(rows, format);
+      setNotice(`Downloaded ${rows.length} ranked donor(s) as ${format.toUpperCase()}.`);
+    } catch (exportError) {
+      setError(`Ranking export failed: ${exportError.message}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return <Modal open={open} onClose={onClose} title="Top Donors" subtitle="Ranked by verified confirmed donation records, never self-reported dates." size="max-w-5xl">
+    {error && <p role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p>}
+    {notice && <p role="status" className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{notice}</p>}
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <SearchBox value={search} onChange={setSearch} placeholder="Search donor, blood group, district…" className="min-w-[220px] flex-1" />
+      <Button variant={topOnly ? 'primary' : 'secondary'} size="sm" onClick={() => setTopOnly(true)}>Top 10</Button>
+      <Button variant={!topOnly ? 'primary' : 'secondary'} size="sm" onClick={() => setTopOnly(false)}>Full ranking</Button>
+      <label className="flex items-center gap-2 px-2 text-xs font-semibold text-muted">
+        <input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} />
+        Include donors with zero confirmed donations
+      </label>
+      <Button size="sm" variant="secondary" disabled={Boolean(busy) || loading} onClick={() => downloadRanking('pdf')}>
+        <FileText className="h-4 w-4" />{busy === 'pdf' ? 'Preparing…' : 'Export PDF'}
+      </Button>
+      <Button size="sm" variant="secondary" disabled={Boolean(busy) || loading} onClick={() => downloadRanking('excel')}>
+        <FileSpreadsheet className="h-4 w-4" />{busy === 'excel' ? 'Preparing…' : 'Export Excel'}
+      </Button>
+    </div>
+    {loading ? <LoadingPanel text="Loading confirmed donation ranking…" /> : <DataTable
+      pageSize={10}
+      rows={rows}
+      columns={[
+        { key: 'rank', label: 'Rank' },
+        { key: 'fullName', label: 'Donor' },
+        { key: 'bloodGroup', label: 'Blood group' },
+        { key: 'district', label: 'District' },
+        { key: 'confirmedDonationCount', label: 'Confirmed donations' },
+        { key: 'mostRecentDonationDate', label: 'Most recent verified donation', render: (row) => row.mostRecentDonationDate ? new Date(row.mostRecentDonationDate).toLocaleDateString() : '—' },
+      ]}
+      emptyMessage="No donors match this ranking."
+    />}
+  </Modal>;
+}
+
 const TERMINAL_STATUSES = ['Completed', 'Rejected', 'Cancelled', 'Unfulfilled'];
 
 export function RequestsPage() {
@@ -473,6 +575,8 @@ export function RequestsPage() {
   const [urgency, setUrgency] = useState(searchParams.get('urgency') || '');
   const [archived, setArchived] = useState('all');
   const [requests, setRequests] = useState(null);
+  const [tableSort, setTableSort] = useState(null);
+  const [exportBusy, setExportBusy] = useState('');
   const [pagination, setPagination] = useState(null);
   const [error, setError] = useState('');
   const [dialogError, setDialogError] = useState('');
@@ -496,6 +600,23 @@ export function RequestsPage() {
   const handleSaved = async (message) => {
     setNotice(message);
     await load();
+  };
+
+  const downloadRequests = async (format) => {
+    setExportBusy(format);
+    setError('');
+    setNotice('');
+    try {
+      const data = await adminApi.exportRequests({ search, status, bloodGroup, urgency, archived });
+      const { exportRequests, sortExportRows } = await import('../lib/exports.js');
+      data.requests = sortExportRows(data.requests || [], tableSort);
+      await exportRequests(data, format);
+      setNotice(`Downloaded ${data.requests.length} blood request(s) as ${format.toUpperCase()}.`);
+    } catch (exportError) {
+      setError(`Blood request export failed: ${exportError.message}`);
+    } finally {
+      setExportBusy('');
+    }
   };
 
   const confirmCancel = async (reason) => {
@@ -536,7 +657,10 @@ export function RequestsPage() {
 
   const rows = requests || [];
   return <>
-    <PageHeading eyebrow="Review and coordinate" title="Blood Requests" description="Review, edit, assign donors, safely cancel, or archive blood requests while preserving donation records." />
+    <PageHeading eyebrow="Review and coordinate" title="Blood Requests" description="Review, edit, assign donors, safely cancel, or archive blood requests while preserving donation records." actions={<>
+      <Button variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadRequests('pdf')}><FileText className="h-4 w-4" />{exportBusy === 'pdf' ? 'Preparing PDF…' : 'Download All PDF'}</Button>
+      <Button variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadRequests('excel')}><FileSpreadsheet className="h-4 w-4" />{exportBusy === 'excel' ? 'Preparing Excel…' : 'Download All Excel'}</Button>
+    </>} />
     <PageError error={error} retry={load} />
     {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">{notice}</p>}
     <Panel>
@@ -557,7 +681,7 @@ export function RequestsPage() {
         <SelectBox value={urgency} onChange={setUrgency} options={[{ value: '', label: 'All urgency levels' }, ...['Emergency','Urgent','Normal'].map((value) => ({ value, label: value }))]} />
         <SelectBox value={archived} onChange={setArchived} options={[{ value: 'all', label: 'All (incl. archived)' }, { value: 'active', label: 'Unarchived only' }, { value: 'archived', label: 'Archived only' }]} />
       </div>
-      {!requests && !error ? <LoadingPanel /> : <DataTable pageSize={12} rows={rows} columns={[
+      {!requests && !error ? <LoadingPanel /> : <DataTable pageSize={12} rows={rows} onSortChange={setTableSort} columns={[
         { key: 'requestCode', sortKey: 'requestCode', label: 'Request', render: (item) => <button type="button" onClick={() => navigate(`/requests/${item._id}`)} className="font-mono text-xs font-bold text-wine-700 hover:underline">{item.requestCode || item._id}</button> },
         { key: 'patientName', sortKey: 'patientName', label: 'Patient / requester', render: (item) => <span className="text-xs"><strong>{item.patientName}</strong><span className="block text-[10px] text-muted">by {item.requester?.fullName || 'Member'}</span></span> },
         { key: 'bloodGroup', label: 'Blood details', render: (item) => <span className="text-xs font-semibold">{item.bloodGroup}<span className="block text-[10px] font-normal text-muted">{item.confirmedDonationCount || 0} confirmed donation(s)</span></span> },
@@ -945,6 +1069,8 @@ function RequestDetail({ requestId, onClose, onChanged, onFindDonors, assignment
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [cancelAssignmentTarget, setCancelAssignmentTarget] = useState(null);
+  const [exportBusy, setExportBusy] = useState('');
+  const [exportFeedback, setExportFeedback] = useState('');
   const [reason, setReason] = useState('');
   const [reviewReason, setReviewReason] = useState('');
 
@@ -960,6 +1086,7 @@ function RequestDetail({ requestId, onClose, onChanged, onFindDonors, assignment
   useEffect(() => {
     setDetail(null);
     setReviewReason('');
+    setExportFeedback('');
     load();
   }, [load]);
 
@@ -1039,6 +1166,27 @@ function RequestDetail({ requestId, onClose, onChanged, onFindDonors, assignment
     finally { setBusy(false); }
   };
 
+  const downloadRequest = async (format) => {
+    setExportBusy(format);
+    setExportFeedback('');
+    try {
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      const { exportRequests } = await import('../lib/exports.js');
+      await exportRequests({
+        requests: [request],
+        assignments: detail?.assignments || [],
+        donations: detail?.donations || [],
+        timeline: detail?.timeline || [],
+        corrections: detail?.corrections || [],
+      }, format, true);
+      setExportFeedback(`Request downloaded as ${format.toUpperCase()}.`);
+    } catch (exportError) {
+      setExportFeedback(`Download failed: ${exportError.message}`);
+    } finally {
+      setExportBusy('');
+    }
+  };
+
   return <><Modal open={Boolean(requestId)} onClose={onClose} title={request ? `Request ${request.requestCode || request._id}` : 'Blood request detail'} subtitle={request ? `${request.patientName} · created ${new Date(request.createdAt).toLocaleString()}` : 'Loading request from server…'} size="max-w-5xl">
     <PageError error={error} />
     {reviewReason && !corrections.length && <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{reviewReason}</p>}
@@ -1051,12 +1199,15 @@ function RequestDetail({ requestId, onClose, onChanged, onFindDonors, assignment
           {request.isArchived && <Badge>Archived</Badge>}
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadRequest('pdf')}><FileText className="h-3.5 w-3.5" />{exportBusy === 'pdf' ? 'Preparing…' : 'Download PDF'}</Button>
+          <Button size="sm" variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadRequest('excel')}><FileSpreadsheet className="h-3.5 w-3.5" />{exportBusy === 'excel' ? 'Preparing…' : 'Download Excel'}</Button>
           {safety?.canEdit && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setEditOpen(true)}><Pencil className="h-3.5 w-3.5" />Edit request</Button>}
           {safety?.canCancel && <Button size="sm" variant="danger" disabled={busy} onClick={() => { setDialogError(''); setCancelOpen(true); }}><Ban className="h-3.5 w-3.5" />Cancel request</Button>}
           {safety?.canArchive && <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setDialogError(''); setArchiveOpen(true); }}><Archive className="h-3.5 w-3.5" />Archive</Button>}
           {safety?.canHardDelete && <Button size="sm" variant="danger" disabled={busy} onClick={() => { setDialogError(''); setDeleteOpen(true); }}><Trash2 className="h-3.5 w-3.5" />Delete</Button>}
         </div>
       </div>
+      {exportFeedback && <p role={exportFeedback.startsWith('Download failed:') ? 'alert' : 'status'} className={`mb-4 rounded-xl px-3 py-2 text-xs font-semibold ${exportFeedback.startsWith('Download failed:') ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>{exportFeedback}</p>}
 
       <div className="grid gap-2 sm:grid-cols-4"><StatusSummary label="Request status" value={request.status} /><StatusSummary label="Blood group" value={request.bloodGroup} /><StatusSummary label="Confirmed donations" value={safety?.confirmedDonationCount || 0} /><StatusSummary label="Requirement status" value={request.fulfillmentStatus || (request.status === 'Completed' ? 'Fulfilled' : 'Pending')} /></div>
       <div className="mt-5 grid gap-5 lg:grid-cols-2">

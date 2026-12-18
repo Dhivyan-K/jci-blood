@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle, ArrowRight, Ban, CalendarClock, CheckCircle2, Clock3, Droplet,
-  HeartPulse, Mail, MapPin, Pencil, Phone, ShieldAlert, Trash2, UserRound,
+  FileSpreadsheet, FileText, HeartPulse, Mail, MapPin, Pencil, Phone, ShieldAlert, Trash2, UserRound,
 } from 'lucide-react';
 import { adminApi } from '../lib/api.js';
 import { Avatar, Badge, Button, ConfirmDialog, Field, Modal, Panel, ReadonlyRow, inputClassName } from './ui.jsx';
@@ -245,6 +245,8 @@ export function DonorDetailModal({ donorId, open, onClose, onEdit, onToggleAvail
   const [notice, setNotice] = useState('');
   const [cancelAssignmentTarget, setCancelAssignmentTarget] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState('');
+  const [exportFeedback, setExportFeedback] = useState('');
 
   const load = async () => {
     if (!open || !donorId) return;
@@ -259,6 +261,7 @@ export function DonorDetailModal({ donorId, open, onClose, onEdit, onToggleAvail
   useEffect(() => {
     setDetail(null);
     setNotice('');
+    setExportFeedback('');
     if (open && donorId) load();
   }, [open, donorId]);
 
@@ -284,6 +287,28 @@ export function DonorDetailModal({ donorId, open, onClose, onEdit, onToggleAvail
       setError(err.message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const downloadDonor = async (format) => {
+    setExportBusy(format);
+    setExportFeedback('');
+    try {
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      const { exportDonors } = await import('../lib/exports.js');
+      await exportDonors([{
+        ...donor,
+        donationHistory: donations,
+        assignmentHistory: assignments,
+        eligibility: donor.healthEligibilityDeclaration
+          ? 'Self-declared eligible (requires professional assessment)'
+          : 'Health eligibility not declared',
+      }], format, true);
+      setExportFeedback(`Donor profile downloaded as ${format.toUpperCase()}.`);
+    } catch (exportError) {
+      setExportFeedback(`Download failed: ${exportError.message}`);
+    } finally {
+      setExportBusy('');
     }
   };
 
@@ -315,6 +340,8 @@ export function DonorDetailModal({ donorId, open, onClose, onEdit, onToggleAvail
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadDonor('pdf')}><FileText className="h-3.5 w-3.5" />{exportBusy === 'pdf' ? 'Preparing…' : 'Download PDF'}</Button>
+              <Button size="sm" variant="secondary" disabled={Boolean(exportBusy)} onClick={() => downloadDonor('excel')}><FileSpreadsheet className="h-3.5 w-3.5" />{exportBusy === 'excel' ? 'Preparing…' : 'Download Excel'}</Button>
               <Button size="sm" variant="secondary" onClick={() => onEdit(donor)}><Pencil className="h-3.5 w-3.5" />Edit</Button>
               {donor.profileStatus !== 'Inactive' && donor.accountStatus === 'active' && (
                 <Button size="sm" variant="secondary" onClick={() => onToggleAvailability(donor)}>
@@ -331,6 +358,8 @@ export function DonorDetailModal({ donorId, open, onClose, onEdit, onToggleAvail
               )}
             </div>
           </div>
+
+          {exportFeedback && <p role={exportFeedback.startsWith('Download failed:') ? 'alert' : 'status'} className={`rounded-xl px-3 py-2 text-xs font-semibold ${exportFeedback.startsWith('Download failed:') ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>{exportFeedback}</p>}
 
           <div className="grid gap-4 md:grid-cols-2">
             <Panel title="Donor profile" contentClassName="px-4 py-2">
